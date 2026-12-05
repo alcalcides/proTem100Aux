@@ -90,3 +90,16 @@ py comparar_audio.py \
     ./output/waveGenerator/audio_signal_12000_1.txt \
     -o ./graphs/12000hz_filtered.png \
     --mode stereo --all-samples --no-show \
+
+py comparar_audio.py \
+    ./dumps/dump_12000hz_mono_raw_bypass.bin \
+    ./output/waveGenerator/audio_signal_12000_0.txt \
+    -o ./graphs/12000hz_mono_bypass.png \
+    --mode stereo --all-samples --no-show \
+
+
+py comparar_audio.py \
+    ./dumps/dump_12000hz_mono_raw_filtered.bin \
+    ./output/waveGenerator/audio_signal_12000_0.txt \
+    -o ./graphs/12000hz_mono_filtered.png \
+    --mode stereo --all-samples --no-show \
