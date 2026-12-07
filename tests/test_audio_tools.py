@@ -283,3 +283,106 @@ def test_create_all_graphs_fft_and_plot_dump_end_to_end(tmp_path: Path) -> None:
 
     raw_bytes = dump_path.read_bytes()
     assert len(struct.unpack(f"<{len(raw_bytes) // 2}h", raw_bytes)) == 480
+
+
+def write_mono_bin(path: Path, mono_samples: NDArray[np.float64]) -> None:
+    i16 = mono_samples.astype(np.int16)
+    path.write_bytes(i16.astype("<i2").tobytes())
+
+
+def test_plot_bode_and_batch_fft_handle_stm32_expanded_mono_dumps(
+    tmp_path: Path,
+) -> None:
+    import comparar_audio
+    import createAllGraphsFFT
+    import plot_bode
+    import waveGenerator
+
+    expanded_dir = tmp_path / "expanded_dumps"
+    expanded_dir.mkdir()
+    refs_dir = tmp_path / "refs"
+    refs_dir.mkdir()
+    graphs_dir = tmp_path / "graphs"
+
+    bypass_100 = np.round(32767.0 * np.sin(2.0 * math.pi * np.arange(480) / 480))
+    filtered_100 = simulate_butterworth_2nd_100hz_48khz(bypass_100)
+    write_stereo_bin(expanded_dir / "dump_100hz_mono_raw_bypass.bin", bypass_100)
+    write_stereo_bin(expanded_dir / "dump_100hz_mono_raw_filtered.bin", filtered_100)
+
+    bypass_12k = np.round(32767.0 * np.sin(2.0 * math.pi * np.arange(4) / 4))
+    filtered_12k_zeros = np.zeros(4, dtype=np.float64)
+    write_stereo_bin(expanded_dir / "dump_12000hz_mono_raw_bypass.bin", bypass_12k)
+    write_stereo_bin(
+        expanded_dir / "dump_12000hz_mono_raw_filtered.bin", filtered_12k_zeros
+    )
+
+    measurements = plot_bode.evaluate_bode(
+        expanded_dir, fs=48000.0, fc=100.0, order=2
+    )
+    assert [(int(m.freq_hz), m.mode) for m in measurements] == [
+        (100, "mono"),
+        (12000, "mono"),
+    ]
+    assert measurements[0].samples_per_channel == 480
+    assert abs(measurements[0].dft_gain_db - (-3.01)) < 0.05
+    assert measurements[1].samples_per_channel == 4
+    assert measurements[1].dft_gain_db < -80.0
+
+    legacy_dir = tmp_path / "legacy_dumps"
+    legacy_dir.mkdir()
+    write_mono_bin(legacy_dir / "dump_100hz_mono_raw_bypass.bin", bypass_100)
+    write_mono_bin(legacy_dir / "dump_100hz_mono_raw_filtered.bin", filtered_100)
+    write_mono_bin(legacy_dir / "dump_12000hz_mono_raw_bypass.bin", bypass_12k)
+    write_mono_bin(
+        legacy_dir / "dump_12000hz_mono_raw_filtered.bin", filtered_12k_zeros
+    )
+
+    legacy_measurements = plot_bode.evaluate_bode(
+        legacy_dir, fs=48000.0, fc=100.0, order=2
+    )
+    assert [(int(m.freq_hz), m.mode) for m in legacy_measurements] == [
+        (100, "mono"),
+        (12000, "mono"),
+    ]
+    assert legacy_measurements[0].samples_per_channel == 480
+    assert abs(legacy_measurements[0].dft_gain_db - (-3.01)) < 0.05
+    assert legacy_measurements[1].samples_per_channel == 4
+
+    for freq in (100, 12000):
+        vals = waveGenerator.generate_signal(freq, stereo=False, sample_rate=48000)
+        waveGenerator.save_signal(vals, refs_dir / f"audio_signal_{freq}_0.txt")
+
+    rc_fft = createAllGraphsFFT.main(
+        [
+            "--dumps-dir",
+            str(expanded_dir),
+            "--refs-dir",
+            str(refs_dir),
+            "--out-dir",
+            str(graphs_dir),
+            "--fs",
+            "48000",
+            "--all-samples",
+        ]
+    )
+    assert rc_fft == 0
+    assert (graphs_dir / "100hz_mono_filtered_espectro.png").exists()
+    assert (graphs_dir / "12000hz_mono_filtered_espectro.png").exists()
+
+    cmp_png = tmp_path / "cmp_100_mono.png"
+    rc_cmp = comparar_audio.main(
+        [
+            str(expanded_dir / "dump_100hz_mono_raw_filtered.bin"),
+            str(refs_dir / "audio_signal_100_0.txt"),
+            "--mode",
+            "auto",
+            "--fs",
+            "48000",
+            "--all-samples",
+            "-o",
+            str(cmp_png),
+            "--no-show",
+        ]
+    )
+    assert rc_cmp == 0
+    assert cmp_png.exists()
