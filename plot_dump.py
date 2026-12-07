@@ -1,133 +1,202 @@
+from __future__ import annotations
+
 import argparse
+from collections.abc import Sequence
 from pathlib import Path
+
 import matplotlib.pyplot as plt
 import numpy as np
+from numpy.typing import NDArray
 
-EXPECTED_BYTES = 3840  # 0x2000106C - 0x2000016C = 0x0F00 = 3840 bytes
-FS = 96000.0  # Taxa de amostragem (96 kHz)
-
-
-def parse_args():
-  parser = argparse.ArgumentParser(
-      description=(
-          "Plota forma de onda e espectro de um dump RAW de áudio da RAM"
-          " (3840 bytes)."
-      )
-  )
-  parser.add_argument(
-      "bin_file",
-      type=Path,
-      help=(
-          "Caminho para o arquivo .bin exportado da RAM (ex.:"
-          " dump_100hz_raw.bin)"
-      ),
-  )
-  parser.add_argument(
-      "-o",
-      "--output",
-      type=Path,
-      default=None,
-      help=(
-          "Caminho da imagem PNG de saída (padrão: <nome_do_bin>_plot.png)"
-      ),
-  )
-  parser.add_argument(
-      "--no-show",
-      action="store_true",
-      help="Não abre a janela interativa do Matplotlib (apenas salva o PNG)",
-  )
-  return parser.parse_args()
+FS = 48000.0
+FC = 100.0
+FULL_SCALE_PEAK = 32767.0 / 2.0
 
 
-def main():
-  args = parse_args()
-  bin_path: Path = args.bin_file
+def detect_mode(u16: NDArray[np.uint16], requested_mode: str) -> str:
+    if requested_mode in ("stereo", "mono"):
+        return requested_mode
+    if len(u16) >= 2 and len(u16) % 2 == 0 and np.array_equal(u16[0::2], u16[1::2]):
+        return "stereo"
+    return "mono"
 
-  if not bin_path.exists():
-    raise FileNotFoundError(f"Arquivo não encontrado: {bin_path}")
 
-  data = bin_path.read_bytes()
-  if len(data) != EXPECTED_BYTES:
-    print(
-        f"[AVISO] Tamanho do arquivo: {len(data)} bytes "
-        f"(esperado: {EXPECTED_BYTES} bytes para 0x2000016C..0x2000106C)."
+def extract_channels(
+    u16: NDArray[np.uint16], mode: str
+) -> tuple[NDArray[np.float64], NDArray[np.float64] | None]:
+    samples_i16 = u16.view("<i2").astype(np.float64)
+    if mode == "stereo":
+        n_pairs = len(samples_i16) // 2
+        if n_pairs < 2:
+            raise ValueError("Amostras insuficientes para modo estéreo.")
+        stereo = samples_i16[: n_pairs * 2].reshape(-1, 2)
+        return stereo[:, 0], stereo[:, 1]
+    return samples_i16, None
+
+
+def compute_dbfs_spectrum(
+    signal: NDArray[np.float64], fs: float
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    n_raw = len(signal)
+    if n_raw == 0:
+        raise ValueError("Sinal vazio para cálculo de espectro.")
+    x_ac = signal - np.mean(signal)
+    reps = max(16, (4096 + n_raw - 1) // n_raw)
+    tiled = np.tile(x_ac, reps)
+    n = len(tiled)
+    win = np.hanning(n) if n > 1 else np.ones(n)
+    win_sum = float(np.sum(win))
+    if win_sum == 0.0:
+        win_sum = 1.0
+    n_fft = 1 << (max(8192, n * 4) - 1).bit_length()
+    freqs = np.fft.rfftfreq(n_fft, d=1.0 / fs)
+    mag = np.abs(np.fft.rfft(tiled * win, n=n_fft)) / win_sum
+    mag_dbfs = 20.0 * np.log10(np.maximum(mag, 1e-12) / FULL_SCALE_PEAK)
+    return freqs, mag_dbfs
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Plota forma de onda e espectro em dBFS de um dump RAW da RAM."
     )
+    parser.add_argument(
+        "bin_file",
+        type=Path,
+        help="Caminho para o arquivo .bin exportado da RAM",
+    )
+    parser.add_argument(
+        "--fs",
+        type=float,
+        default=FS,
+        help=f"Taxa de amostragem em Hz (padrão: {FS})",
+    )
+    parser.add_argument(
+        "--fc",
+        type=float,
+        default=FC,
+        help=f"Frequência de corte de referência em Hz (padrão: {FC})",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=["auto", "stereo", "mono"],
+        default="auto",
+        help="Modo: 'auto', 'stereo' ou 'mono' (padrão: auto)",
+    )
+    parser.add_argument(
+        "--expected-bytes",
+        type=int,
+        default=None,
+        help="Tamanho esperado do arquivo em bytes (opcional)",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="Caminho da imagem PNG de saída (padrão: <nome_do_bin>_plot.png)",
+    )
+    parser.add_argument(
+        "--no-show",
+        action="store_true",
+        help="Não abre a janela interativa do Matplotlib (apenas salva o PNG)",
+    )
+    return parser.parse_args(argv)
 
-  # Lê uint16 little-endian e reinterpreta como int16 (PCM assinado)
-  raw_u16 = np.frombuffer(data, dtype="<u2")
-  samples_i16 = raw_u16.view("<i2")
 
-  n_pairs = samples_i16.size // 2
-  stereo = samples_i16[: n_pairs * 2].reshape(-1, 2)
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    bin_path: Path = args.bin_file
 
-  left = stereo[:, 0].astype(np.float64)
-  right = stereo[:, 1].astype(np.float64)
-  t_ms = (np.arange(n_pairs) / FS) * 1000.0
+    if not bin_path.exists():
+        raise FileNotFoundError(f"Arquivo não encontrado: {bin_path}")
 
-  rms_l = np.sqrt(np.mean(left**2))
-  rms_r = np.sqrt(np.mean(right**2))
-  lr_diff = np.max(np.abs(left - right))
+    data = bin_path.read_bytes()
+    if args.expected_bytes is not None and len(data) != args.expected_bytes:
+        print(
+            f"[AVISO] Tamanho do arquivo: {len(data)} bytes "
+            f"(esperado: {args.expected_bytes} bytes)."
+        )
+    if len(data) % 2 != 0:
+        data = data[:-1]
 
-  print(f"Arquivo: {bin_path} ({len(data)} bytes | {n_pairs} amostras/canal)")
-  print(
-      f"RMS L: {rms_l:.1f} | RMS R: {rms_r:.1f} | Maior diferença |L-R|:"
-      f" {lr_diff:.0f}"
-  )
+    raw_u16 = np.frombuffer(data, dtype="<u2")
+    mode = detect_mode(raw_u16, args.mode)
+    left, right = extract_channels(raw_u16, mode)
 
-  fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(11, 6.5), constrained_layout=True)
+    n_samples = len(left)
+    t_ms = (np.arange(n_samples) / args.fs) * 1000.0
+    rms_l = float(np.sqrt(np.mean(left**2)))
 
-  # 1. Forma de onda no tempo
-  ax1.plot(t_ms, left, label="Canal L", linewidth=1.4, color="#1f77b4")
-  ax1.plot(
-      t_ms,
-      right,
-      label="Canal R",
-      linestyle="--",
-      alpha=0.85,
-      linewidth=1.1,
-      color="#ff7f0e",
-  )
-  ax1.set_title(f"{bin_path.name} (0x2000016C..0x2000106C) — Forma de Onda")
-  ax1.set_xlabel("Tempo (ms)")
-  ax1.set_ylabel("Amplitude (int16)")
-  ax1.set_xlim(0, t_ms[-1])
-  ax1.set_ylim(-33500, 33500)
-  ax1.grid(True, linestyle="--", alpha=0.4)
-  ax1.legend(loc="upper right")
+    print(
+        f"Arquivo: {bin_path} ({len(data)} bytes | {n_samples} amostras/canal | {mode.upper()})"
+    )
+    if right is not None:
+        rms_r = float(np.sqrt(np.mean(right**2)))
+        lr_diff = float(np.max(np.abs(left - right)))
+        print(
+            f"RMS L: {rms_l:.1f} | RMS R: {rms_r:.1f} | Maior diferença |L-R|: {lr_diff:.0f}"
+        )
+    else:
+        print(f"RMS (Mono): {rms_l:.1f}")
 
-  # 2. Espectro de magnitude (FFT) do canal L
-  freqs = np.fft.rfftfreq(n_pairs, d=1.0 / FS)
-  fft_mag = np.abs(np.fft.rfft(left))
-  mag_db = 20.0 * np.log10(np.maximum(fft_mag, 1e-12))
-  mag_db -= np.max(mag_db)
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(11, 6.5), constrained_layout=True)
 
-  ax2.plot(freqs, mag_db, linewidth=1.4, color="#d62728", label="Espectro L")
-  ax2.axvline(
-      400.0,
-      color="#2ca02c",
-      linestyle="--",
-      linewidth=1.3,
-      label="Corte 400 Hz",
-  )
-  ax2.set_title("Espectro Normalizado — Canal L (FFT)")
-  ax2.set_xlabel("Frequência (Hz)")
-  ax2.set_ylabel("Magnitude Relativa (dB)")
-  ax2.set_xlim(0, min(15000, FS / 2))
-  ax2.set_ylim(-80, 5)
-  ax2.grid(True, linestyle="--", alpha=0.4)
-  ax2.legend(loc="upper right")
+    ax1.plot(
+        t_ms,
+        left,
+        label="Canal L" if right is not None else "Sinal (Mono)",
+        linewidth=1.4,
+        color="#1f77b4",
+    )
+    if right is not None:
+        ax1.plot(
+            t_ms,
+            right,
+            label="Canal R",
+            linestyle="--",
+            alpha=0.85,
+            linewidth=1.1,
+            color="#ff7f0e",
+        )
+    ax1.set_title(f"{bin_path.name} [{mode.upper()}] — Forma de Onda")
+    ax1.set_xlabel("Tempo (ms)")
+    ax1.set_ylabel("Amplitude (int16)")
+    ax1.set_xlim(0.0, float(t_ms[-1]) if n_samples > 1 else 1.0)
+    ax1.set_ylim(-33500.0, 33500.0)
+    ax1.grid(True, linestyle="--", alpha=0.4)
+    ax1.legend(loc="upper right")
 
-  out_img = (
-      args.output
-      if args.output is not None
-      else bin_path.with_name(f"{bin_path.stem}_plot.png")
-  )
-  plt.savefig(out_img, dpi=150)
-  print(f"Gráfico salvo em '{out_img}'.")
+    freqs, mag_dbfs = compute_dbfs_spectrum(left, args.fs)
+    ax2.plot(freqs, mag_dbfs, linewidth=1.4, color="#d62728", label="Espectro (dBFS)")
+    ax2.axvline(
+        args.fc,
+        color="#2ca02c",
+        linestyle="--",
+        linewidth=1.3,
+        label=f"Corte {args.fc:g} Hz",
+    )
+    ax2.set_title("Espectro de Magnitude (dBFS)")
+    ax2.set_xlabel("Frequência (Hz)")
+    ax2.set_ylabel("Magnitude (dBFS)")
+    ax2.set_xlim(0.0, min(15000.0, args.fs / 2.0))
+    ax2.set_ylim(-100.0, 5.0)
+    ax2.grid(True, linestyle="--", alpha=0.4)
+    ax2.legend(loc="upper right")
 
-  if not args.no_show:
-    plt.show()
+    out_img = (
+        args.output
+        if args.output is not None
+        else bin_path.with_name(f"{bin_path.stem}_plot.png")
+    )
+    out_img.parent.mkdir(parents=True, exist_ok=True)
+    plt.savefig(out_img, dpi=150)
+    print(f"Gráfico salvo em '{out_img}'.")
+
+    if not args.no_show:
+        plt.show()
+    plt.close(fig)
+    return 0
 
 
 if __name__ == "__main__":
-  main()
+    raise SystemExit(main())
