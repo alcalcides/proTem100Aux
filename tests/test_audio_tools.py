@@ -386,3 +386,105 @@ def test_plot_bode_and_batch_fft_handle_stm32_expanded_mono_dumps(
     )
     assert rc_cmp == 0
     assert cmp_png.exists()
+
+
+def test_plot_bode_measures_phase_thd_and_power_ratio(tmp_path: Path) -> None:
+    import plot_bode
+
+    dumps_dir = tmp_path / "dumps"
+    dumps_dir.mkdir()
+    freqs = [40, 50, 60, 80, 100, 150, 200, 300, 400, 800, 1600, 6000, 12000]
+
+    for freq in freqs:
+        n_samples = 48000 // freq
+        bypass = np.round(
+            32767.0 * np.sin(2.0 * math.pi * np.arange(n_samples) / n_samples)
+        )
+        filtered = simulate_butterworth_2nd_100hz_48khz(bypass)
+        write_stereo_bin(dumps_dir / f"dump_{freq}hz_raw_bypass.bin", bypass)
+        write_stereo_bin(dumps_dir / f"dump_{freq}hz_raw_filtered.bin", filtered)
+
+    measurements = plot_bode.evaluate_bode(dumps_dir, fs=48000.0, fc=100.0, order=2)
+    by_freq = {round(m.freq_hz): m for m in measurements}
+
+    assert abs(by_freq[100].phase_deg - (-90.0)) < 0.2
+    for freq in freqs:
+        if freq <= 1600:
+            assert abs(by_freq[freq].phase_error_deg) < 0.2
+    thd_100 = by_freq[100].thd_db
+    assert thd_100 is not None
+    assert thd_100 < -80.0
+    assert by_freq[12000].thd_db is None
+    assert abs(by_freq[100].power_ratio_pct - 50.0) < 0.6
+
+
+def test_plot_report_figures_generates_all_pngs(tmp_path: Path) -> None:
+    import plot_report_figures
+
+    dumps_dir = tmp_path / "dumps"
+    dumps_dir.mkdir()
+    for freq in (50, 80, 100, 150, 6000, 12000):
+        n_samples = 48000 // freq
+        bypass = np.round(
+            32767.0 * np.sin(2.0 * math.pi * np.arange(n_samples) / n_samples)
+        )
+        filtered = simulate_butterworth_2nd_100hz_48khz(bypass)
+        write_stereo_bin(dumps_dir / f"dump_{freq}hz_raw_bypass.bin", bypass)
+        write_stereo_bin(dumps_dir / f"dump_{freq}hz_raw_filtered.bin", filtered)
+
+    out_no_legacy = tmp_path / "graphs_no_legacy"
+    rc_1 = plot_report_figures.main(
+        ["--dumps-dir", str(dumps_dir), "--out-dir", str(out_no_legacy), "--no-show"]
+    )
+    assert rc_1 == 0
+    for name in (
+        "painel_tempo_frequencias.png",
+        "potencia_subwoofer_barras.png",
+        "validacao_precisao_stm32.png",
+    ):
+        png_path = out_no_legacy / name
+        assert png_path.exists()
+        assert png_path.stat().st_size > 1000
+    assert not (out_no_legacy / "evolucao_firmware_dma.png").exists()
+
+    legacy_dir = tmp_path / "legacy_dumps"
+    legacy_dir.mkdir()
+    legacy_80 = np.round(32767.0 * np.sin(math.pi * np.arange(600) / 600))
+    write_stereo_bin(legacy_dir / "dump_80hz_raw_filtered.bin", legacy_80)
+
+    out_with_legacy = tmp_path / "graphs_with_legacy"
+    rc_2 = plot_report_figures.main(
+        [
+            "--dumps-dir",
+            str(dumps_dir),
+            "--legacy-dumps-dir",
+            str(legacy_dir),
+            "--out-dir",
+            str(out_with_legacy),
+            "--no-show",
+        ]
+    )
+    assert rc_2 == 0
+    for name in (
+        "painel_tempo_frequencias.png",
+        "potencia_subwoofer_barras.png",
+        "validacao_precisao_stm32.png",
+        "evolucao_firmware_dma.png",
+    ):
+        png_path = out_with_legacy / name
+        assert png_path.exists()
+        assert png_path.stat().st_size > 1000
+
+
+def test_real_48khz_dumps_integrity() -> None:
+    import plot_bode
+
+    real_dir = REPO_ROOT / "dumps_48khz"
+    measurements = plot_bode.evaluate_bode(real_dir, fs=48000.0, fc=100.0, order=2)
+    assert [round(m.freq_hz) for m in measurements] == [50, 80, 100, 150, 6000, 12000]
+    for m in measurements:
+        if m.freq_hz <= 6000.0:
+            assert abs(m.dft_error_db) < 0.1
+        if m.freq_hz <= 150.0:
+            assert abs(m.phase_error_deg) < 0.1
+        assert m.lr_max_diff_lsb == 0.0
