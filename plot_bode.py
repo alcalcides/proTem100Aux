@@ -48,6 +48,23 @@ def detect_mode(u16: NDArray[np.uint16], requested_mode: str) -> str:
     return "mono"
 
 
+def _resolve_dump_mode(
+    u16: NDArray[np.uint16], requested_mode: str, expected_cycle: int | None
+) -> str:
+    if requested_mode in ("stereo", "mono"):
+        return requested_mode
+    if expected_cycle is not None:
+        if (
+            len(u16) == 2 * expected_cycle
+            and len(u16) >= 4
+            and np.array_equal(u16[0::2], u16[1::2])
+        ):
+            return "stereo"
+        if len(u16) == expected_cycle:
+            return "mono"
+    return detect_mode(u16, "auto")
+
+
 def extract_left_channel(u16: NDArray[np.uint16], mode: str) -> NDArray[np.float64]:
     samples_i16 = u16.view("<i2").astype(np.float64)
     if mode == "stereo":
@@ -140,14 +157,15 @@ def measure_pair_gain_db(
     bypass_u16 = load_dump_u16(bypass_file)
     filtered_u16 = load_dump_u16(filtered_file)
 
-    mode_in = detect_mode(bypass_u16, requested_mode)
-    mode_out = detect_mode(filtered_u16, requested_mode)
+    expected_cycle = round(fs / freq_hz)
+    is_integer_cycle = abs((fs / freq_hz) - expected_cycle) < 1e-6
+    cycle_hint = expected_cycle if is_integer_cycle else None
+
+    mode_in = _resolve_dump_mode(bypass_u16, requested_mode, cycle_hint)
+    mode_out = _resolve_dump_mode(filtered_u16, requested_mode, cycle_hint)
 
     sig_in = extract_left_channel(bypass_u16, mode_in)
     sig_out = extract_left_channel(filtered_u16, mode_out)
-
-    expected_cycle = round(fs / freq_hz)
-    is_integer_cycle = abs((fs / freq_hz) - expected_cycle) < 1e-6
 
     if is_integer_cycle:
         if len(sig_in) < expected_cycle or len(sig_out) < expected_cycle:
@@ -195,7 +213,7 @@ def evaluate_bode(
                 filtered_path,
                 float(freq),
                 fs=fs,
-                requested_mode=mode,
+                requested_mode="auto",
             )
         except ValueError as err:
             print(f"[AVISO] Pulando {bypass_path.name}: {err}", file=sys.stderr)

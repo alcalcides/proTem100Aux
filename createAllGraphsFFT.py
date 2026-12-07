@@ -113,9 +113,21 @@ def generate_graph(
     dump_u16 = load_dump_u16(dump_file)
 
     mode_ref = detect_mode(ref_u16, mode_arg)
-    mode_dump = detect_mode(dump_u16, mode_arg)
-
     ref_l, _ = extract_channels(ref_u16, mode_ref)
+
+    if mode_arg in ("stereo", "mono"):
+        mode_dump = mode_arg
+    elif (
+        len(dump_u16) == 2 * len(ref_l)
+        and len(dump_u16) >= 4
+        and np.array_equal(dump_u16[0::2], dump_u16[1::2])
+    ):
+        mode_dump = "stereo"
+    elif len(dump_u16) == len(ref_l):
+        mode_dump = "mono"
+    else:
+        mode_dump = detect_mode(dump_u16, mode_arg)
+
     dump_l, dump_r = extract_channels(dump_u16, mode_dump)
 
     n_cmp = min(len(ref_l), len(dump_l))
@@ -284,7 +296,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     for freq, ref_suffix, default_mode in DEFAULT_CASES:
         ref_file = args.refs_dir / f"audio_signal_{freq}_{ref_suffix}.txt"
         prefix = f"{freq}hz_mono" if default_mode == "mono" else f"{freq}hz"
-        mode_to_use = default_mode if args.mode == "auto" else args.mode
+        mode_to_use = args.mode
 
         for stage in ("bypass", "filtered"):
             dump_file = args.dumps_dir / f"dump_{prefix}_raw_{stage}.bin"

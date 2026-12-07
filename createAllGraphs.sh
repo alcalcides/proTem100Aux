@@ -28,7 +28,7 @@ for freq in "${STEREO_FREQS[@]}"; do
   for stage in bypass filtered; do
     dump="./dumps/dump_${freq}hz_raw_${stage}.bin"
     out="./graphs/fr/${freq}hz_${stage}.png"
-    run_pair "$dump" "$ref" "$out" stereo
+    run_pair "$dump" "$ref" "$out" auto
   done
 done
 
@@ -37,7 +37,7 @@ for freq in "${MONO_FREQS[@]}"; do
   for stage in bypass filtered; do
     dump="./dumps/dump_${freq}hz_mono_raw_${stage}.bin"
     out="./graphs/fr/${freq}hz_mono_${stage}.png"
-    run_pair "$dump" "$ref" "$out" mono
+    run_pair "$dump" "$ref" "$out" auto
   done
 done
 
