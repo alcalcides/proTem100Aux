@@ -1,105 +1,48 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
 
-py comparar_audio.py \
-    ./dumps/dump_100hz_raw_bypass.bin \
-    ./output/waveGenerator/audio_signal_100_1.txt \
-    -o ./graphs/fr/100hz_bypass.png \
-    --mode stereo --all-samples --no-show
+STEREO_FREQS=(40 50 60 80 100 150 200 300 400 800 1600 6000 12000)
+MONO_FREQS=(100 12000)
 
+# Executa comparar_audio.py para um par (dump RAM vs. referencia .txt) gerando o PNG correspondente.
+# Entradas: $1 = caminho do dump .bin, $2 = caminho da referencia .txt, $3 = PNG de saida, $4 = modo (auto|stereo|mono).
+# Saida: grava o grafico PNG em $3 quando ambos os arquivos de entrada existem, ou imprime aviso em stderr/stdout.
+run_pair() {
+  local dump_file="$1"
+  local ref_file="$2"
+  local out_file="$3"
+  local mode="$4"
 
-py comparar_audio.py \
-    ./dumps/dump_100hz_raw_filtered.bin \
-    ./output/waveGenerator/audio_signal_100_1.txt \
-    -o ./graphs/fr/100hz_filtered.png \
-    --mode stereo --all-samples --no-show
+  if [[ -f "$dump_file" && -f "$ref_file" ]]; then
+    python3 comparar_audio.py \
+      "$dump_file" \
+      "$ref_file" \
+      -o "$out_file" \
+      --mode "$mode" \
+      --all-samples \
+      --no-show
+  else
+    echo "[AVISO] Pulando $out_file (dump ou referência ausente)."
+  fi
+}
 
-py comparar_audio.py \
-    ./dumps/dump_200hz_raw_bypass.bin \
-    ./output/waveGenerator/audio_signal_200_1.txt \
-    -o ./graphs/fr/200hz_bypass.png \
-    --mode stereo --all-samples --no-show
+for freq in "${STEREO_FREQS[@]}"; do
+  ref="./output/waveGenerator/audio_signal_${freq}_1.txt"
+  for stage in bypass filtered; do
+    dump="./dumps/dump_${freq}hz_raw_${stage}.bin"
+    out="./graphs/fr/${freq}hz_${stage}.png"
+    run_pair "$dump" "$ref" "$out" auto
+  done
+done
 
+for freq in "${MONO_FREQS[@]}"; do
+  ref="./output/waveGenerator/audio_signal_${freq}_0.txt"
+  for stage in bypass filtered; do
+    dump="./dumps/dump_${freq}hz_mono_raw_${stage}.bin"
+    out="./graphs/fr/${freq}hz_mono_${stage}.png"
+    run_pair "$dump" "$ref" "$out" auto
+  done
+done
 
-py comparar_audio.py \
-    ./dumps/dump_200hz_raw_filtered.bin \
-    ./output/waveGenerator/audio_signal_200_1.txt \
-    -o ./graphs/fr/200hz_filtered.png \
-    --mode stereo --all-samples --no-show
-
-py comparar_audio.py \
-    ./dumps/dump_400hz_raw_bypass.bin \
-    ./output/waveGenerator/audio_signal_400_1.txt \
-    -o ./graphs/fr/400hz_bypass.png \
-    --mode stereo --all-samples --no-show
-
-
-py comparar_audio.py \
-    ./dumps/dump_400hz_raw_filtered.bin \
-    ./output/waveGenerator/audio_signal_400_1.txt \
-    -o ./graphs/fr/400hz_filtered.png \
-    --mode stereo --all-samples --no-show
-
-py comparar_audio.py \
-    ./dumps/dump_800hz_raw_bypass.bin \
-    ./output/waveGenerator/audio_signal_800_1.txt \
-    -o ./graphs/fr/800hz_bypass.png \
-    --mode stereo --all-samples --no-show
-
-
-py comparar_audio.py \
-    ./dumps/dump_800hz_raw_filtered.bin \
-    ./output/waveGenerator/audio_signal_800_1.txt \
-    -o ./graphs/fr/800hz_filtered.png \
-    --mode stereo --all-samples --no-show
-
-py comparar_audio.py \
-    ./dumps/dump_1600hz_raw_bypass.bin \
-    ./output/waveGenerator/audio_signal_1600_1.txt \
-    -o ./graphs/fr/1600hz_bypass.png \
-    --mode stereo --all-samples --no-show
-
-
-py comparar_audio.py \
-    ./dumps/dump_1600hz_raw_filtered.bin \
-    ./output/waveGenerator/audio_signal_1600_1.txt \
-    -o ./graphs/fr/1600hz_filtered.png \
-    --mode stereo --all-samples --no-show
-
-py comparar_audio.py \
-    ./dumps/dump_6000hz_raw_bypass.bin \
-    ./output/waveGenerator/audio_signal_6000_1.txt \
-    -o ./graphs/fr/6000hz_bypass.png \
-    --mode stereo --all-samples --no-show
-
-
-py comparar_audio.py \
-    ./dumps/dump_6000hz_raw_filtered.bin \
-    ./output/waveGenerator/audio_signal_6000_1.txt \
-    -o ./graphs/fr/6000hz_filtered.png \
-    --mode stereo --all-samples --no-show
-
-py comparar_audio.py \
-    ./dumps/dump_12000hz_raw_bypass.bin \
-    ./output/waveGenerator/audio_signal_12000_1.txt \
-    -o ./graphs/fr/12000hz_bypass.png \
-    --mode stereo --all-samples --no-show
-
-
-py comparar_audio.py \
-    ./dumps/dump_12000hz_raw_filtered.bin \
-    ./output/waveGenerator/audio_signal_12000_1.txt \
-    -o ./graphs/fr/12000hz_filtered.png \
-    --mode stereo --all-samples --no-show
-
-py comparar_audio.py \
-    ./dumps/dump_12000hz_mono_raw_bypass.bin \
-    ./output/waveGenerator/audio_signal_12000_0.txt \
-    -o ./graphs/fr/12000hz_mono_bypass.png \
-    --mode mono --all-samples --no-show
-
-
-py comparar_audio.py \
-    ./dumps/dump_12000hz_mono_raw_filtered.bin \
-    ./output/waveGenerator/audio_signal_12000_0.txt \
-    -o ./graphs/fr/12000hz_mono_filtered.png \
-    --mode mono --all-samples --no-show
+python3 createAllGraphsFFT.py --all-samples
+python3 plot_bode.py --dumps-dir ./dumps -o ./graphs/bode_butterworth_100hz.png --no-show
