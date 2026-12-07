@@ -8,6 +8,20 @@ import matplotlib.pyplot as plt
 import numpy as np
 from numpy.typing import NDArray
 
+from plot_style import (
+    COLOR_CUTOFF,
+    COLOR_FILTERED,
+    COLOR_MUTED,
+    COLOR_PASSBAND,
+    COLOR_PRIMARY,
+    COLOR_SECONDARY,
+    COLOR_TEXT,
+    add_metrics_box,
+    apply_publication_style,
+    format_pt_number,
+    style_axes,
+)
+
 FS = 48000.0
 FC = 100.0
 FULL_SCALE_PEAK = 32767.0 / 2.0
@@ -153,6 +167,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not bin_path.exists():
         raise FileNotFoundError(f"Arquivo não encontrado: {bin_path}")
 
+    apply_publication_style()
+
     data = bin_path.read_bytes()
     if args.expected_bytes is not None and len(data) != args.expected_bytes:
         print(
@@ -169,6 +185,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     n_samples = len(left)
     t_ms = (np.arange(n_samples) / args.fs) * 1000.0
     rms_l = float(np.sqrt(np.mean(left**2)))
+    peak_l = float(np.max(np.abs(left)))
+    dc_l = float(np.mean(left))
+    lr_diff: float | None = None
 
     print(
         f"Arquivo: {bin_path} ({len(data)} bytes | {n_samples} amostras/canal | {mode.upper()})"
@@ -182,49 +201,80 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         print(f"RMS (Mono): {rms_l:.1f}")
 
-    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(11, 6.5), constrained_layout=True)
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(11.2, 6.8), constrained_layout=True)
+    style_axes(ax1)
+    style_axes(ax2)
 
+    ax1.axhline(0.0, color=COLOR_MUTED, linewidth=0.8, alpha=0.55)
     ax1.plot(
         t_ms,
         left,
         label="Canal L" if right is not None else "Sinal (Mono)",
-        linewidth=1.4,
-        color="#1f77b4",
+        linewidth=1.8,
+        color=COLOR_PRIMARY,
     )
-    if right is not None:
+    if right is not None and lr_diff is not None and lr_diff > 0.0:
         ax1.plot(
             t_ms,
             right,
             label="Canal R",
             linestyle="--",
-            alpha=0.85,
-            linewidth=1.1,
-            color="#ff7f0e",
+            alpha=0.88,
+            linewidth=1.3,
+            color=COLOR_SECONDARY,
         )
-    ax1.set_title(f"{bin_path.name} [{mode.upper()}] — Forma de Onda")
+    ax1.set_title(f"{bin_path.name} [{mode.upper()}] — Forma de Onda ({n_samples} quadros)")
     ax1.set_xlabel("Tempo (ms)")
     ax1.set_ylabel("Amplitude (int16)")
     ax1.set_xlim(0.0, float(t_ms[-1]) if n_samples > 1 else 1.0)
-    ax1.set_ylim(-33500.0, 33500.0)
-    ax1.grid(True, linestyle="--", alpha=0.4)
-    ax1.legend(loc="upper right")
+    ax1.set_ylim(-35500.0, 35500.0)
+    ax1.legend(loc="upper right", fontsize=8.6)
 
     freqs, mag_dbfs = compute_dbfs_spectrum(left, args.fs)
-    ax2.plot(freqs, mag_dbfs, linewidth=1.4, color="#d62728", label="Espectro (dBFS)")
-    ax2.axvline(
-        args.fc,
-        color="#2ca02c",
-        linestyle="--",
-        linewidth=1.3,
-        label=f"Corte {args.fc:g} Hz",
+    f_lim = min(15000.0, args.fs / 2.0)
+    if args.fc <= f_lim:
+        ax2.axvspan(0.0, args.fc, color=COLOR_PASSBAND, alpha=0.55, zorder=0)
+        ax2.axvline(
+            args.fc,
+            color=COLOR_CUTOFF,
+            linestyle="--",
+            linewidth=1.3,
+            zorder=2,
+            label=f"Corte {args.fc:g} Hz",
+        )
+    ax2.plot(
+        freqs,
+        mag_dbfs,
+        linewidth=1.8,
+        color=COLOR_FILTERED,
+        zorder=3,
+        label="Espectro (dBFS)",
     )
-    ax2.set_title("Espectro de Magnitude (dBFS)")
+    ax2.set_title("Espectro de Magnitude (dBFS relativo ao fundo de escala 16 bits)")
     ax2.set_xlabel("Frequência (Hz)")
     ax2.set_ylabel("Magnitude (dBFS)")
-    ax2.set_xlim(0.0, min(15000.0, args.fs / 2.0))
-    ax2.set_ylim(-100.0, 5.0)
-    ax2.grid(True, linestyle="--", alpha=0.4)
-    ax2.legend(loc="upper right")
+    ax2.set_xlim(0.0, f_lim)
+    ax2.set_ylim(-108.0, 6.0)
+    ax2.legend(loc="upper right", fontsize=8.6)
+
+    badge_lines = [
+        f"RMS: {rms_l:,.1f} LSB | Pico: {peak_l:,.0f} LSB".replace(",", "."),
+        f"Offset DC: {format_pt_number(dc_l, 2, signed=True)} LSB",
+    ]
+    if lr_diff is not None:
+        badge_lines.append(
+            "Paridade L = R (Δmáx = 0 LSB)"
+            if lr_diff == 0.0
+            else f"Diferença |L−R| máx: {lr_diff:.0f} LSB"
+        )
+    add_metrics_box(ax2, "\n".join(badge_lines), x=0.985, y=0.73, ha="right", va="top")
+
+    fig.suptitle(
+        f"Inspeção Direta de Buffer da SRAM — {bin_path.stem}",
+        fontsize=12.8,
+        fontweight="bold",
+        color=COLOR_TEXT,
+    )
 
     out_img = (
         args.output
@@ -232,7 +282,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         else bin_path.with_name(f"{bin_path.stem}_plot.png")
     )
     out_img.parent.mkdir(parents=True, exist_ok=True)
-    plt.savefig(out_img, dpi=150)
+    plt.savefig(out_img, dpi=200)
     print(f"Gráfico salvo em '{out_img}'.")
 
     if not args.no_show:

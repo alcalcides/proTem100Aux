@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import re
 from collections.abc import Sequence
 from pathlib import Path
@@ -10,7 +11,22 @@ import numpy as np
 from matplotlib.ticker import FuncFormatter
 from numpy.typing import NDArray
 
+from plot_style import (
+    COLOR_CUTOFF,
+    COLOR_FILTERED,
+    COLOR_MUTED,
+    COLOR_PASSBAND,
+    COLOR_PRIMARY,
+    COLOR_TEXT,
+    add_metrics_box,
+    apply_publication_style,
+    format_freq_hz,
+    format_pt_number,
+    style_axes,
+)
+
 FS = 48000.0
+FC = 100.0
 
 
 def load_dump_u16(file_path: Path) -> NDArray[np.uint16]:
@@ -81,7 +97,7 @@ def extract_left_channel(u16: NDArray[np.uint16], mode: str) -> NDArray[np.float
 
 
 def estimate_fundamental_freq(signal: NDArray[np.float64], fs: float) -> float:
-    """Estima a frequencia fundamental de um sinal periodico por pico de FFT.
+    """Estima a frequencia fundamental de um sinal periodico com interpolacao parabolica.
 
     Args:
         signal: Vetor de amostras reais de um canal.
@@ -96,12 +112,22 @@ def estimate_fundamental_freq(signal: NDArray[np.float64], fs: float) -> float:
 
     reps = max(16, (4096 + len(x) - 1) // len(x))
     tiled = np.tile(x, reps)
-    n_fft = 1 << (max(8192, len(tiled) * 4) - 1).bit_length()
+    n_fft = 1 << (max(16384, len(tiled) * 4) - 1).bit_length()
     win = np.hanning(len(tiled))
     freqs = np.fft.rfftfreq(n_fft, d=1.0 / fs)
     mag = np.abs(np.fft.rfft(tiled * win, n=n_fft))
     mag[0] = 0.0
-    return float(freqs[int(np.argmax(mag))])
+    idx = int(np.argmax(mag))
+    delta = 0.0
+    if 1 <= idx < len(mag) - 1 and mag[idx] > 0.0:
+        alpha = math.log(max(float(mag[idx - 1]), 1e-12))
+        beta = math.log(max(float(mag[idx]), 1e-12))
+        gamma = math.log(max(float(mag[idx + 1]), 1e-12))
+        denom = alpha - 2.0 * beta + gamma
+        if abs(denom) > 1e-12:
+            delta = 0.5 * (alpha - gamma) / denom
+    df = float(freqs[1] - freqs[0]) if len(freqs) > 1 else 0.0
+    return float(freqs[idx]) + delta * df
 
 
 def compute_spectrum_db(
@@ -141,19 +167,60 @@ def compute_spectrum_db(
     return freqs, mag_db, peak_val
 
 
-def format_freq(val: float, _: object) -> str:
+def format_freq(val: float, pos: object) -> str:
     """Formata rotulos de frequencia para o eixo logaritmico dos graficos.
 
     Args:
         val: Valor da frequencia em Hz.
-        _: Posicao do tick ignorada (assinatura exigida pelo Matplotlib).
+        pos: Posicao do tick ignorada (assinatura exigida pelo Matplotlib).
 
     Returns:
         Texto formatado (ex.: '100' ou '1.6k').
     """
-    if val >= 1000.0:
-        return f"{val / 1000.0:g}k"
-    return f"{int(val)}"
+    return format_freq_hz(val, pos)
+
+
+def _compute_pair_stats(
+    ref_cmp: NDArray[np.float64],
+    dump_cmp: NDArray[np.float64],
+    f_fund: float,
+    fs: float,
+) -> tuple[float | None, float | None, float, float]:
+    """Calcula ganho, fase e RMS AC entre os vetores de entrada e saida alinhados.
+
+    Args:
+        ref_cmp: Amostras do sinal de referencia.
+        dump_cmp: Amostras do dump capturado da SRAM.
+        f_fund: Frequencia fundamental em Hz.
+        fs: Taxa de amostragem em Hz.
+
+    Returns:
+        Tupla (ganho_db, fase_graus, rms_entrada, rms_saida).
+    """
+    x = ref_cmp - np.mean(ref_cmp)
+    y = dump_cmp - np.mean(dump_cmp)
+    rms_in = float(np.sqrt(np.mean(x**2)))
+    rms_out = float(np.sqrt(np.mean(y**2)))
+
+    if f_fund <= 0.0:
+        return None, None, rms_in, rms_out
+
+    basis = np.exp(-2j * math.pi * f_fund * np.arange(len(x)) / fs)
+    c_in = complex(np.sum(x * basis))
+    c_out = complex(np.sum(y * basis))
+    mag_in = abs(c_in)
+    mag_out = abs(c_out)
+    if mag_in <= 1e-12:
+        return None, None, rms_in, rms_out
+
+    gain_db = 20.0 * math.log10(max(mag_out, 1e-12) / mag_in)
+    if mag_out > 1e-12:
+        ratio = c_out / c_in
+        raw_phase = math.degrees(math.atan2(ratio.imag, ratio.real))
+        phase_deg = raw_phase - 360.0 if raw_phase > 170.0 else raw_phase
+    else:
+        phase_deg = -180.0
+    return gain_db, phase_deg, rms_in, rms_out
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -231,6 +298,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"Arquivo de referência não encontrado: {args.ref_file}"
         )
 
+    apply_publication_style()
+
     ref_u16 = load_hex_u16(args.ref_file)
     dump_u16 = load_dump_u16(args.dump_file)
 
@@ -261,6 +330,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     freqs_ref, db_ref, peak_ref = compute_spectrum_db(ref_sig, args.fs)
     freqs_dump, db_dump, _ = compute_spectrum_db(dump_sig, args.fs, ref_peak=peak_ref)
+    gain_db, phase_deg, rms_in, rms_out = _compute_pair_stats(
+        ref_cmp, dump_cmp, f_fund, args.fs
+    )
+
+    is_filtered = "filtered" in args.dump_file.stem.lower()
+    out_color = COLOR_FILTERED if is_filtered else COLOR_CUTOFF
+    stage_label = "Filtrado" if is_filtered else "Bypass"
 
     print(
         f"Referência: {args.ref_file.name} [{mode_ref.upper()}] ({len(ref_sig)} amostras/canal)"
@@ -271,68 +347,112 @@ def main(argv: Sequence[str] | None = None) -> int:
     if f_fund > 0.0:
         print(f"Frequência fundamental: {f_fund:.1f} Hz | Período: {period_ms:.4f} ms")
 
-    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(11.5, 7.0), constrained_layout=True)
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(11.5, 7.2), constrained_layout=True)
+    style_axes(ax1)
+    style_axes(ax2, minor_grid=True)
 
+    ax1.axhline(0.0, color=COLOR_MUTED, linewidth=0.8, alpha=0.55)
     ax1.plot(
         t_cmp_ms,
         ref_cmp,
         linewidth=1.8,
-        color="#1f77b4",
+        alpha=0.85,
+        color=COLOR_PRIMARY,
         label=f"Entrada ({args.ref_file.name})",
     )
     ax1.plot(
         t_cmp_ms,
         dump_cmp,
-        linestyle="--",
-        linewidth=1.6,
-        color="#ff7f0e",
-        label=f"Saída STM32 ({args.dump_file.name})",
+        linestyle="--" if not is_filtered else "-",
+        linewidth=2.0,
+        color=out_color,
+        label=f"Saída STM32 {stage_label} ({args.dump_file.name})",
     )
 
     time_label = (
         f"1 Período (~{period_ms:.3f} ms @ {f_fund:.0f} Hz)"
         if (not args.all_samples and f_fund > 0.0)
-        else f"Buffer ({n_cmp} amostras)"
+        else f"Buffer ({n_cmp} amostras · {t_end_ms:.2f} ms)"
     )
     ax1.set_title(f"Comparação no Domínio do Tempo — {time_label}")
     ax1.set_xlabel("Tempo (ms)")
     ax1.set_ylabel("Amplitude (int16)")
     ax1.set_xlim(0.0, max(t_end_ms, float(t_cmp_ms[1]) if n_cmp > 1 else 1.0))
-    ax1.grid(True, linestyle="--", alpha=0.4)
-    ax1.legend(loc="upper right")
+    ax1.set_ylim(-35500.0, 35500.0)
+    ax1.legend(loc="upper right", fontsize=8.6)
+
+    f_high = min(20000.0, args.fs / 2.0)
+    if FC <= f_high:
+        ax2.axvspan(20.0, FC, color=COLOR_PASSBAND, alpha=0.55, zorder=0)
+        ax2.axvline(
+            FC,
+            color=COLOR_CUTOFF,
+            linestyle="--",
+            linewidth=1.3,
+            zorder=2,
+            label=f"Corte fc = {FC:g} Hz",
+        )
 
     ax2.semilogx(
         freqs_ref,
         db_ref,
-        linewidth=1.8,
-        color="#1f77b4",
+        linewidth=1.9,
+        color=COLOR_PRIMARY,
+        zorder=3,
         label="Espectro Entrada",
     )
     ax2.semilogx(
         freqs_dump,
         db_dump,
-        linestyle="--",
-        linewidth=1.6,
-        color="#d62728",
-        label="Espectro Saída STM32",
+        linestyle="--" if not is_filtered else "-",
+        linewidth=1.9,
+        color=out_color,
+        zorder=4,
+        label=f"Espectro Saída STM32 ({stage_label})",
     )
 
     peak_out_db = float(np.max(db_dump))
-    y_min = max(min(-80.0, float(np.floor((peak_out_db - 10.0) / 10.0) * 10.0)), -110.0)
+    y_min = max(min(-85.0, float(np.floor((peak_out_db - 12.0) / 10.0) * 10.0)), -115.0)
     ax2.set_title(
         "Comparação do Espectro de Frequências Relativo à Entrada (Semilog, 20 Hz – 20 kHz)"
     )
     ax2.set_xlabel("Frequência (Hz)")
     ax2.set_ylabel("Magnitude Relativa à Entrada (dB)")
-    ax2.set_xlim(20.0, min(20000.0, args.fs / 2.0))
-    ax2.set_ylim(y_min, 5.0)
+    ax2.set_xlim(20.0, f_high)
+    ax2.set_ylim(y_min, 8.0)
 
     ticks = [20, 50, 100, 200, 400, 1000, 1600, 2000, 5000, 10000, 20000]
     ticks = [t for t in ticks if t <= args.fs / 2.0]
     ax2.set_xticks(ticks)
     ax2.xaxis.set_major_formatter(FuncFormatter(format_freq))
-    ax2.grid(True, which="both", linestyle="--", alpha=0.4)
-    ax2.legend(loc="upper right")
+
+    stat_lines: list[str] = []
+    if gain_db is not None and phase_deg is not None:
+        stat_lines.append(
+            f"Ganho: {format_pt_number(gain_db, 2, signed=True)} dB | Fase: {format_pt_number(phase_deg, 1)}°"
+        )
+    stat_lines.append(f"RMS: {rms_in:,.0f} -> {rms_out:,.0f} LSB".replace(",", "."))
+    place_left = f_fund > 300.0
+    add_metrics_box(
+        ax2,
+        "\n".join(stat_lines),
+        x=0.015 if place_left else 0.985,
+        y=0.95,
+        ha="left" if place_left else "right",
+        va="top",
+    )
+    ax2.legend(
+        loc="upper left" if place_left else "upper right",
+        bbox_to_anchor=(0.015 if place_left else 0.985, 0.74),
+        fontsize=8.5,
+    )
+
+    fig.suptitle(
+        f"Comparação Entrada vs. STM32 — {args.dump_file.stem}",
+        fontsize=12.8,
+        fontweight="bold",
+        color=COLOR_TEXT,
+    )
 
     out_path = (
         args.output
@@ -342,7 +462,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    plt.savefig(out_path, dpi=150)
+    plt.savefig(out_path, dpi=200)
     print(f"Gráfico salvo em: {out_path}")
 
     if not args.no_show:
