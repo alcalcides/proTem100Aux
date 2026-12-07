@@ -4,6 +4,9 @@ set -euo pipefail
 STEREO_FREQS=(40 50 60 80 100 150 200 300 400 800 1600 6000 12000)
 MONO_FREQS=(100 12000)
 
+# Executa comparar_audio.py para um par (dump RAM vs. referencia .txt) gerando o PNG correspondente.
+# Entradas: $1 = caminho do dump .bin, $2 = caminho da referencia .txt, $3 = PNG de saida, $4 = modo (auto|stereo|mono).
+# Saida: grava o grafico PNG em $3 quando ambos os arquivos de entrada existem, ou imprime aviso em stderr/stdout.
 run_pair() {
   local dump_file="$1"
   local ref_file="$2"

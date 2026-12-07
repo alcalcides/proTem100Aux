@@ -21,6 +21,8 @@ DUMP_BYPASS_PATTERN = re.compile(r"^dump_(\d+)hz(?:_(mono))?_raw_bypass\.bin$")
 
 @dataclass(frozen=True, slots=True)
 class BodeMeasurement:
+    """Registro imutavel com o ganho medido em uma frequencia e a referencia teorica."""
+
     freq_hz: float
     mode: str
     samples_per_channel: int
@@ -30,10 +32,23 @@ class BodeMeasurement:
 
     @property
     def dft_error_db(self) -> float:
+        """Retorna a diferenca entre o ganho medido por DFT e o teorico em dB.
+
+        Returns:
+            Erro dft_gain_db - theory_gain_db em dB.
+        """
         return self.dft_gain_db - self.theory_gain_db
 
 
 def load_dump_u16(file_path: Path) -> NDArray[np.uint16]:
+    """Carrega um arquivo dump (.bin) da RAM em palavras uint16 little-endian.
+
+    Args:
+        file_path: Caminho para o arquivo binario .bin.
+
+    Returns:
+        Vetor numpy uint16 com o conteudo do buffer.
+    """
     data = file_path.read_bytes()
     if len(data) % 2 != 0:
         data = data[:-1]
@@ -41,6 +56,15 @@ def load_dump_u16(file_path: Path) -> NDArray[np.uint16]:
 
 
 def detect_mode(u16: NDArray[np.uint16], requested_mode: str) -> str:
+    """Detecta se o buffer esta em estereo L/R intercalado ou mono.
+
+    Args:
+        u16: Vetor numpy uint16 das amostras.
+        requested_mode: Modo solicitado ('auto', 'stereo' ou 'mono').
+
+    Returns:
+        Modo resolvido ('stereo' ou 'mono').
+    """
     if requested_mode in ("stereo", "mono"):
         return requested_mode
     if len(u16) >= 2 and len(u16) % 2 == 0 and np.array_equal(u16[0::2], u16[1::2]):
@@ -51,6 +75,16 @@ def detect_mode(u16: NDArray[np.uint16], requested_mode: str) -> str:
 def _resolve_dump_mode(
     u16: NDArray[np.uint16], requested_mode: str, expected_cycle: int | None
 ) -> str:
+    """Resolve o layout real (estereo L/R ou mono legado) usando o comprimento de ciclo.
+
+    Args:
+        u16: Vetor numpy uint16 do dump analisado.
+        requested_mode: Modo explicito ('stereo', 'mono') ou 'auto'.
+        expected_cycle: Quantidade esperada de quadros de 1 ciclo, se inteira.
+
+    Returns:
+        Layout resolvido ('stereo' ou 'mono') para extracao do canal esquerdo.
+    """
     if requested_mode in ("stereo", "mono"):
         return requested_mode
     if expected_cycle is not None:
@@ -66,6 +100,15 @@ def _resolve_dump_mode(
 
 
 def extract_left_channel(u16: NDArray[np.uint16], mode: str) -> NDArray[np.float64]:
+    """Converte amostras uint16 para PCM assinado float64 e extrai o canal esquerdo.
+
+    Args:
+        u16: Vetor numpy uint16 das amostras.
+        mode: Layout do buffer ('stereo' ou 'mono').
+
+    Returns:
+        Vetor numpy float64 de um canal.
+    """
     samples_i16 = u16.view("<i2").astype(np.float64)
     if mode == "stereo":
         n_pairs = len(samples_i16) // 2
@@ -78,6 +121,16 @@ def extract_left_channel(u16: NDArray[np.uint16], mode: str) -> NDArray[np.float
 def butterworth_biquads(
     fc: float, fs: float, order: int
 ) -> list[tuple[float, float, float, float, float]]:
+    """Calcula secoes biquad IIR Butterworth via transformada bilinear com pre-distorcao.
+
+    Args:
+        fc: Frequencia de corte em Hz.
+        fs: Taxa de amostragem em Hz.
+        order: Ordem do filtro (1 ou inteiro par positivo).
+
+    Returns:
+        Lista de tuplas (b0, b1, b2, a1, a2) para cada secao de 2a ordem em cascata.
+    """
     if fc <= 0.0 or fs <= 0.0 or fc >= fs / 2.0:
         raise ValueError("Frequência de corte deve estar entre 0 e fs/2.")
     if order < 1 or (order > 1 and order % 2 != 0):
@@ -110,6 +163,17 @@ def butterworth_response_db(
     fs: float = DEFAULT_FS,
     order: int = DEFAULT_ORDER,
 ) -> NDArray[np.float64]:
+    """Avalia a magnitude em dB da funcao de transferencia discreta H(e^jw) do filtro.
+
+    Args:
+        freqs_hz: Frequencia escalar ou vetor de frequencias em Hz.
+        fc: Frequencia de corte em Hz.
+        fs: Taxa de amostragem em Hz.
+        order: Ordem do filtro Butterworth.
+
+    Returns:
+        Vetor numpy com o ganho teorico |H(f)| em dB.
+    """
     freqs = np.asarray(freqs_hz, dtype=np.float64)
     w = 2.0 * math.pi * freqs / fs
     z_inv = np.exp(-1j * w)
@@ -123,6 +187,14 @@ def butterworth_response_db(
 
 
 def discover_dump_pairs(dumps_dir: Path) -> list[tuple[int, str, Path, Path]]:
+    """Localiza e ordena os pares dump_*_raw_bypass.bin / _raw_filtered.bin no diretorio.
+
+    Args:
+        dumps_dir: Diretorio contendo os arquivos binarios exportados da RAM.
+
+    Returns:
+        Lista ordenada de tuplas (freq_hz, modo, caminho_bypass, caminho_filtered).
+    """
     pairs: list[tuple[int, str, Path, Path]] = []
     if not dumps_dir.exists():
         return pairs
@@ -154,6 +226,18 @@ def measure_pair_gain_db(
     fs: float = DEFAULT_FS,
     requested_mode: str = "auto",
 ) -> tuple[float, float, int]:
+    """Mede o ganho do filtro comparando o par bypass/filtered por DFT exata e RMS AC.
+
+    Args:
+        bypass_file: Caminho para o dump em bypass.
+        filtered_file: Caminho para o dump filtrado.
+        freq_hz: Frequencia nominal do tom em Hz.
+        fs: Taxa de amostragem em Hz.
+        requested_mode: Modo de decodificacao ('auto', 'stereo' ou 'mono').
+
+    Returns:
+        Tupla (dft_gain_db, ac_rms_gain_db, n_samples) por canal avaliado.
+    """
     bypass_u16 = load_dump_u16(bypass_file)
     filtered_u16 = load_dump_u16(filtered_file)
 
@@ -203,6 +287,17 @@ def evaluate_bode(
     fc: float = DEFAULT_FC,
     order: int = DEFAULT_ORDER,
 ) -> list[BodeMeasurement]:
+    """Executa a medicao de ganho para todos os pares validos e pareia com o modelo teorico.
+
+    Args:
+        dumps_dir: Diretorio com os arquivos dump_*.bin.
+        fs: Taxa de amostragem em Hz.
+        fc: Frequencia de corte do filtro Butterworth em Hz.
+        order: Ordem do filtro Butterworth.
+
+    Returns:
+        Lista de objetos BodeMeasurement para cada par valido abaixo de fs/2.
+    """
     measurements: list[BodeMeasurement] = []
     for freq, mode, bypass_path, filtered_path in discover_dump_pairs(dumps_dir):
         if freq >= fs / 2.0:
@@ -236,6 +331,15 @@ def evaluate_bode(
 
 
 def format_freq(val: float, _: object) -> str:
+    """Formata rotulos de frequencia para o eixo logaritmico do diagrama de Bode.
+
+    Args:
+        val: Frequencia em Hz.
+        _: Posicao do tick ignorada pelo Matplotlib.
+
+    Returns:
+        String formatada (ex.: '100' ou '1.6k').
+    """
     if val >= 1000.0:
         return f"{val / 1000.0:g}k"
     return f"{int(val)}"
@@ -249,6 +353,19 @@ def plot_bode(
     order: int = DEFAULT_ORDER,
     show: bool = False,
 ) -> None:
+    """Plota a curva teorica do Butterworth com os pontos medidos (estereo e mono) em PNG.
+
+    Args:
+        measurements: Sequencia de medicoes obtidas por evaluate_bode().
+        out_file: Caminho de destino da imagem PNG.
+        fs: Taxa de amostragem em Hz.
+        fc: Frequencia de corte em Hz.
+        order: Ordem do filtro Butterworth.
+        show: Se True, exibe a janela grafica interativa do Matplotlib.
+
+    Returns:
+        None.
+    """
     if not measurements:
         raise ValueError("Nenhuma medição válida encontrada para plotar Bode.")
 
@@ -347,6 +464,14 @@ def plot_bode(
 
 
 def print_measurements_table(measurements: Sequence[BodeMeasurement]) -> None:
+    """Imprime tabela comparativa com ganho DFT, RMS, teorico e erro por frequencia.
+
+    Args:
+        measurements: Sequencia de medicoes a exibir na saida padrao.
+
+    Returns:
+        None.
+    """
     print(
         f"{'Freq (Hz)':>9} | {'Modo':<6} | {'N':>5} | {'DFT (dB)':>9} | "
         f"{'RMS (dB)':>9} | {'Teórico (dB)':>12} | {'Erro (dB)':>9}"
@@ -361,6 +486,14 @@ def print_measurements_table(measurements: Sequence[BodeMeasurement]) -> None:
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Interpreta os argumentos CLI do gerador do diagrama de Bode.
+
+    Args:
+        argv: Lista opcional de argumentos CLI; None utiliza sys.argv.
+
+    Returns:
+        Namespace com --dumps-dir, --fs, --fc, --order, --output e --no-show.
+    """
     parser = argparse.ArgumentParser(
         description="Gera gráfico de Bode comparando dumps bypass/filtered com Butterworth teórico."
     )
@@ -379,6 +512,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Avalia os pares de dumps, imprime a tabela comparativa e salva o grafico de Bode.
+
+    Args:
+        argv: Lista opcional de argumentos CLI; None utiliza sys.argv.
+
+    Returns:
+        Codigo de saida do processo (0 em sucesso, 1 se nenhum par valido existir).
+    """
     args = parse_args(argv)
     measurements = evaluate_bode(
         args.dumps_dir, fs=args.fs, fc=args.fc, order=args.order

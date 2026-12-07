@@ -31,6 +31,14 @@ DEFAULT_CASES: tuple[tuple[str, str, str], ...] = (
 
 
 def load_dump_u16(file_path: Path) -> NDArray[np.uint16]:
+    """Carrega um dump binario (.bin) da RAM em palavras uint16 little-endian.
+
+    Args:
+        file_path: Caminho para o arquivo binario exportado do STM32.
+
+    Returns:
+        Vetor numpy uint16 com os dados lidos.
+    """
     data = file_path.read_bytes()
     if len(data) % 2 != 0:
         data = data[:-1]
@@ -38,6 +46,14 @@ def load_dump_u16(file_path: Path) -> NDArray[np.uint16]:
 
 
 def load_hex_u16(file_path: Path) -> NDArray[np.uint16]:
+    """Extrai valores hexadecimais 0xXXXX de um arquivo texto de referencia.
+
+    Args:
+        file_path: Caminho para o arquivo audio_signal_*.txt.
+
+    Returns:
+        Vetor numpy uint16 com as amostras extraidas.
+    """
     text = file_path.read_text(encoding="utf-8", errors="replace")
     tokens = re.findall(r"0x[0-9a-fA-F]+", text)
     if not tokens:
@@ -46,6 +62,15 @@ def load_hex_u16(file_path: Path) -> NDArray[np.uint16]:
 
 
 def detect_mode(u16: NDArray[np.uint16], requested_mode: str) -> str:
+    """Detecta se o buffer esta em estereo L/R intercalado ou mono.
+
+    Args:
+        u16: Vetor numpy uint16 das amostras.
+        requested_mode: Modo solicitado ('auto', 'stereo' ou 'mono').
+
+    Returns:
+        Modo resolvido ('stereo' ou 'mono').
+    """
     if requested_mode in ("stereo", "mono"):
         return requested_mode
     if len(u16) >= 2 and len(u16) % 2 == 0 and np.array_equal(u16[0::2], u16[1::2]):
@@ -56,6 +81,15 @@ def detect_mode(u16: NDArray[np.uint16], requested_mode: str) -> str:
 def extract_channels(
     u16: NDArray[np.uint16], mode: str
 ) -> tuple[NDArray[np.float64], NDArray[np.float64] | None]:
+    """Extrai canal L (e R se estereo) convertendo amostras para float64 assinado.
+
+    Args:
+        u16: Vetor numpy uint16 das amostras.
+        mode: Formato do vetor ('stereo' ou 'mono').
+
+    Returns:
+        Tupla (canal_L, canal_R), sendo canal_R None quando mono.
+    """
     samples_i16 = u16.view("<i2").astype(np.float64)
     if mode == "stereo":
         n_pairs = len(samples_i16) // 2
@@ -67,6 +101,15 @@ def extract_channels(
 
 
 def estimate_freq_hz(signal: NDArray[np.float64], fs: float) -> float:
+    """Estima a frequencia dominante do sinal pela FFT discreta.
+
+    Args:
+        signal: Vetor de amostras reais de um canal.
+        fs: Taxa de amostragem em Hz.
+
+    Returns:
+        Frequencia de pico em Hz (ou 0.0 se sinal nulo).
+    """
     x = signal - np.mean(signal)
     if len(x) < 2 or float(np.max(np.abs(x))) < 1e-9:
         return 0.0
@@ -79,6 +122,16 @@ def estimate_freq_hz(signal: NDArray[np.float64], fs: float) -> float:
 def compute_fft_linear(
     signal: NDArray[np.float64], fs: float, ref_peak: float | None = None
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], float]:
+    """Calcula o espectro FFT linear em escala relativa (dB) sem janelamento adicional.
+
+    Args:
+        signal: Vetor de amostras reais de um canal.
+        fs: Taxa de amostragem em Hz.
+        ref_peak: Pico linear de referencia; None normaliza pelo maximo da propria FFT.
+
+    Returns:
+        Tupla (freqs, mag_db, peak_val) com eixo em Hz, magnitude em dB e pico linear.
+    """
     n = len(signal)
     x_ac = signal - np.mean(signal)
     freqs = np.fft.rfftfreq(n, d=1.0 / fs)
@@ -104,6 +157,21 @@ def generate_graph(
     fmax: float | None = None,
     show: bool = False,
 ) -> None:
+    """Gera e salva um grafico PNG comparando tempo e espectro FFT linear de um par dump/ref.
+
+    Args:
+        dump_file: Caminho para o dump .bin exportado da SRAM.
+        ref_file: Caminho para o arquivo hexadecimal .txt de referencia.
+        out_file: Caminho de saida da imagem PNG.
+        mode_arg: Modo de leitura ('auto', 'stereo' ou 'mono').
+        fs: Taxa de amostragem em Hz.
+        all_samples: Se True, exibe todo o buffer no eixo do tempo.
+        fmax: Limite superior opcional do eixo de frequencia em Hz.
+        show: Se True, exibe a janela grafica interativa do Matplotlib.
+
+    Returns:
+        None.
+    """
     if not dump_file.exists():
         raise FileNotFoundError(f"Arquivo dump não encontrado: {dump_file}")
     if not ref_file.exists():
@@ -239,6 +307,14 @@ def generate_graph(
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Interpreta os argumentos CLI do gerador de graficos FFT em lote ou unitario.
+
+    Args:
+        argv: Lista opcional de argumentos CLI; None utiliza sys.argv.
+
+    Returns:
+        Namespace com caminhos de entrada/saida, modo, fs, --all-samples e --fmax.
+    """
     parser = argparse.ArgumentParser(
         description=(
             "Gera gráficos no estilo FFT linear para todos os sinais (ou para um"
@@ -270,6 +346,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Executa a geracao de graficos FFT para um par especifico ou para a grade de 15 tons.
+
+    Args:
+        argv: Lista opcional de argumentos CLI; None utiliza sys.argv.
+
+    Returns:
+        Codigo de saida do processo (0 em sucesso).
+    """
     args = parse_args(argv)
 
     if args.dump_file is not None or args.ref_file is not None:

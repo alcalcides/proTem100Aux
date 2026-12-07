@@ -14,6 +14,14 @@ FS = 48000.0
 
 
 def load_hex_u16(file_path: Path) -> NDArray[np.uint16]:
+    """Extrai valores hexadecimais 0xXXXX de um arquivo texto.
+
+    Args:
+        file_path: Caminho para o arquivo .txt gerado pelo waveGenerator.
+
+    Returns:
+        Vetor numpy uint16 com as amostras extraidas.
+    """
     text = file_path.read_text(encoding="utf-8", errors="replace")
     tokens = re.findall(r"0x[0-9a-fA-F]+", text)
     if not tokens:
@@ -22,6 +30,15 @@ def load_hex_u16(file_path: Path) -> NDArray[np.uint16]:
 
 
 def detect_mode(u16: NDArray[np.uint16], requested_mode: str) -> str:
+    """Detecta se o sinal hexadecimal e estereo L/R intercalado ou mono.
+
+    Args:
+        u16: Vetor numpy uint16 das amostras.
+        requested_mode: Modo solicitado pelo usuario ('auto', 'stereo' ou 'mono').
+
+    Returns:
+        Modo resolvido ('stereo' ou 'mono').
+    """
     if requested_mode in ("stereo", "mono"):
         return requested_mode
     if len(u16) >= 2 and len(u16) % 2 == 0 and np.array_equal(u16[0::2], u16[1::2]):
@@ -32,6 +49,15 @@ def detect_mode(u16: NDArray[np.uint16], requested_mode: str) -> str:
 def extract_channels(
     u16: NDArray[np.uint16], mode: str
 ) -> tuple[NDArray[np.float64], NDArray[np.float64] | None]:
+    """Converte amostras uint16 para float64 assinado separando os canais L e R.
+
+    Args:
+        u16: Vetor numpy uint16 das amostras.
+        mode: Formato do vetor ('stereo' ou 'mono').
+
+    Returns:
+        Tupla (canal_L, canal_R), sendo canal_R None em modo mono.
+    """
     samples_i16 = u16.view(np.int16).astype(np.float64)
     if mode == "stereo":
         n_pairs = len(samples_i16) // 2
@@ -43,6 +69,15 @@ def extract_channels(
 
 
 def estimate_fundamental_freq(signal: NDArray[np.float64], fs: float) -> float:
+    """Estima a frequencia fundamental usando FFT e cruzamentos por zero.
+
+    Args:
+        signal: Vetor de amostras reais de um canal.
+        fs: Taxa de amostragem em Hz.
+
+    Returns:
+        Frequencia fundamental estimada em Hz (ou 0.0 se sinal nulo).
+    """
     x = signal - np.mean(signal)
     if len(x) < 2 or float(np.max(np.abs(x))) < 1e-9:
         return 0.0
@@ -72,12 +107,29 @@ def estimate_fundamental_freq(signal: NDArray[np.float64], fs: float) -> float:
 
 
 def format_freq(val: float, _: object) -> str:
+    """Formata rotulos de frequencia para o eixo semilog do grafico.
+
+    Args:
+        val: Frequencia em Hz.
+        _: Posicao do tick ignorada pelo formatter do Matplotlib.
+
+    Returns:
+        Texto formatado (ex.: '100' ou '1.6k').
+    """
     if val >= 1000.0:
         return f"{val / 1000.0:g}k"
     return f"{int(val)}"
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Interpreta os argumentos CLI do analisador de arquivos hexadecimais.
+
+    Args:
+        argv: Lista opcional de argumentos CLI; None utiliza sys.argv.
+
+    Returns:
+        Namespace com arquivo de entrada, modo, fs, --all-samples, saida e --no-show.
+    """
     parser = argparse.ArgumentParser(
         description=(
             "Gera gráfico no tempo (1 período da senóide) e espectro semilog"
@@ -122,6 +174,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Plota forma de onda e espectro semilog de um vetor hexadecimal .txt.
+
+    Args:
+        argv: Lista opcional de argumentos CLI; None utiliza sys.argv.
+
+    Returns:
+        Codigo de saida do processo (0 em sucesso).
+    """
     args = parse_args(argv)
     if not args.input_file.exists():
         raise FileNotFoundError(f"Arquivo não encontrado: {args.input_file}")

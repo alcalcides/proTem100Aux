@@ -33,6 +33,16 @@ DEFAULT_BATCH_SIGNALS: tuple[tuple[int, bool], ...] = (
 def generate_signal(
     frequency: int, stereo: bool, sample_rate: int = SAMPLE_RATE
 ) -> list[int]:
+    """Gera 1 ciclo fechado de senoide de 16 bits para o tom informado.
+
+    Args:
+        frequency: Frequencia do tom em Hz (divisora exata de sample_rate).
+        stereo: True para intercalar quadros L/R identicos; False para mono.
+        sample_rate: Taxa de amostragem em Hz.
+
+    Returns:
+        Lista de amostras PCM de 16 bits representadas como inteiros uint16.
+    """
     if sample_rate <= 0:
         raise ValueError("A taxa de amostragem deve ser positiva.")
     if frequency <= 0 or sample_rate % frequency != 0:
@@ -57,6 +67,15 @@ def generate_signal(
 
 
 def save_signal(values: Sequence[int], filename: Path) -> None:
+    """Grava um vetor PCM de 16 bits em arquivo texto hexadecimal formatado em C.
+
+    Args:
+        values: Sequencia de amostras uint16 a serializar.
+        filename: Caminho do arquivo de saida (.txt).
+
+    Returns:
+        None.
+    """
     filename.parent.mkdir(parents=True, exist_ok=True)
     lines: list[str] = ["{"]
     for idx in range(0, len(values), 8):
@@ -72,6 +91,17 @@ def save_signal(values: Sequence[int], filename: Path) -> None:
 def write_signal_file(
     frequency: int, stereo: bool, sample_rate: int, output_dir: Path
 ) -> Path:
+    """Gera o vetor de senoide, salva em disco e registra um resumo no terminal.
+
+    Args:
+        frequency: Frequencia do tom em Hz.
+        stereo: True para saida estereo intercalada; False para mono.
+        sample_rate: Taxa de amostragem em Hz.
+        output_dir: Diretorio de destino do arquivo .txt.
+
+    Returns:
+        Caminho do arquivo .txt gerado.
+    """
     mode = 1 if stereo else 0
     values = generate_signal(frequency, stereo, sample_rate=sample_rate)
     out_path = output_dir / f"{OUTPUT_FILE}_{frequency}_{mode}.txt"
@@ -84,6 +114,14 @@ def write_signal_file(
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Interpreta os argumentos de linha de comando do gerador de ondas.
+
+    Args:
+        argv: Lista opcional de argumentos CLI; None utiliza sys.argv.
+
+    Returns:
+        Namespace com frequencia, modo, taxa de amostragem, diretorio e flag --all.
+    """
     parser = argparse.ArgumentParser(
         description="Gera vetores hexadecimais de senoide de 16 bits para STM32."
     )
@@ -116,6 +154,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Executa o fluxo principal do gerador (em lote, por CLI ou interativo).
+
+    Args:
+        argv: Lista opcional de argumentos CLI; None utiliza sys.argv.
+
+    Returns:
+        Codigo de saida do processo (0 em sucesso, 1 em erro de entrada).
+    """
     args = parse_args(argv)
 
     try:

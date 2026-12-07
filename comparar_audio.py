@@ -14,6 +14,14 @@ FS = 48000.0
 
 
 def load_dump_u16(file_path: Path) -> NDArray[np.uint16]:
+    """Carrega um arquivo binario dump (.bin) da RAM em palavras uint16 little-endian.
+
+    Args:
+        file_path: Caminho para o arquivo binario exportado da RAM do STM32.
+
+    Returns:
+        Vetor numpy uint16 com os dados lidos do arquivo.
+    """
     data = file_path.read_bytes()
     if len(data) % 2 != 0:
         data = data[:-1]
@@ -21,6 +29,14 @@ def load_dump_u16(file_path: Path) -> NDArray[np.uint16]:
 
 
 def load_hex_u16(file_path: Path) -> NDArray[np.uint16]:
+    """Extrai valores hexadecimais 0xXXXX de um arquivo texto de referencia.
+
+    Args:
+        file_path: Caminho para o arquivo .txt contendo o vetor hexadecimal.
+
+    Returns:
+        Vetor numpy uint16 com as amostras extraidas.
+    """
     text = file_path.read_text(encoding="utf-8", errors="replace")
     tokens = re.findall(r"0x[0-9a-fA-F]+", text)
     if not tokens:
@@ -29,6 +45,15 @@ def load_hex_u16(file_path: Path) -> NDArray[np.uint16]:
 
 
 def detect_mode(u16: NDArray[np.uint16], requested_mode: str) -> str:
+    """Detecta se o buffer esta em estereo L/R intercalado ou mono.
+
+    Args:
+        u16: Vetor numpy uint16 das amostras.
+        requested_mode: Modo solicitado pelo usuario ('auto', 'stereo' ou 'mono').
+
+    Returns:
+        Modo resolvido ('stereo' ou 'mono').
+    """
     if requested_mode in ("stereo", "mono"):
         return requested_mode
     if len(u16) >= 2 and len(u16) % 2 == 0 and np.array_equal(u16[0::2], u16[1::2]):
@@ -37,6 +62,15 @@ def detect_mode(u16: NDArray[np.uint16], requested_mode: str) -> str:
 
 
 def extract_left_channel(u16: NDArray[np.uint16], mode: str) -> NDArray[np.float64]:
+    """Converte amostras uint16 para PCM assinado float64 e extrai o canal esquerdo.
+
+    Args:
+        u16: Vetor numpy uint16 das amostras.
+        mode: Formato dos dados ('stereo' ou 'mono').
+
+    Returns:
+        Vetor numpy float64 com o sinal de um canal em escala int16.
+    """
     samples_i16 = u16.view("<i2").astype(np.float64)
     if mode == "stereo":
         n_pairs = len(samples_i16) // 2
@@ -47,6 +81,15 @@ def extract_left_channel(u16: NDArray[np.uint16], mode: str) -> NDArray[np.float
 
 
 def estimate_fundamental_freq(signal: NDArray[np.float64], fs: float) -> float:
+    """Estima a frequencia fundamental de um sinal periodico por pico de FFT.
+
+    Args:
+        signal: Vetor de amostras reais de um canal.
+        fs: Taxa de amostragem em Hz.
+
+    Returns:
+        Frequencia fundamental estimada em Hz (ou 0.0 se sinal nulo).
+    """
     x = signal - np.mean(signal)
     if len(x) < 2 or float(np.max(np.abs(x))) < 1e-9:
         return 0.0
@@ -66,6 +109,16 @@ def compute_spectrum_db(
     fs: float,
     ref_peak: float | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], float]:
+    """Calcula o espectro em dB com repeticao periodica e janela de Hann.
+
+    Args:
+        signal: Vetor de amostras reais de um canal.
+        fs: Taxa de amostragem em Hz.
+        ref_peak: Pico de magnitude linear de referencia; None normaliza pelo proprio pico.
+
+    Returns:
+        Tupla (freqs, mag_db, peak_val) com frequencias em Hz, espectro em dB e pico linear.
+    """
     n_raw = len(signal)
     if n_raw == 0:
         raise ValueError("Sinal vazio para cálculo de espectro.")
@@ -89,12 +142,29 @@ def compute_spectrum_db(
 
 
 def format_freq(val: float, _: object) -> str:
+    """Formata rotulos de frequencia para o eixo logaritmico dos graficos.
+
+    Args:
+        val: Valor da frequencia em Hz.
+        _: Posicao do tick ignorada (assinatura exigida pelo Matplotlib).
+
+    Returns:
+        Texto formatado (ex.: '100' ou '1.6k').
+    """
     if val >= 1000.0:
         return f"{val / 1000.0:g}k"
     return f"{int(val)}"
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Interpreta os argumentos CLI do comparador de audio tempo/espectro.
+
+    Args:
+        argv: Lista opcional de argumentos CLI; None utiliza sys.argv.
+
+    Returns:
+        Namespace com caminhos de dump/referencia, modo, fs, opcoes de plotagem e saida.
+    """
     parser = argparse.ArgumentParser(
         description=(
             "Compara sinal de referência (.txt hex) e dump da RAM do STM32"
@@ -144,6 +214,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Carrega referencia e dump, gera os graficos de tempo e espectro relativo e salva em PNG.
+
+    Args:
+        argv: Lista opcional de argumentos CLI; None utiliza sys.argv.
+
+    Returns:
+        Codigo de saida do processo (0 em sucesso).
+    """
     args = parse_args(argv)
 
     if not args.dump_file.exists():

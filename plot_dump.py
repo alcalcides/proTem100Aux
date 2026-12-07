@@ -14,6 +14,15 @@ FULL_SCALE_PEAK = 32767.0 / 2.0
 
 
 def detect_mode(u16: NDArray[np.uint16], requested_mode: str) -> str:
+    """Detecta se o buffer esta em estereo L/R intercalado ou mono.
+
+    Args:
+        u16: Vetor numpy uint16 das amostras.
+        requested_mode: Modo solicitado pelo usuario ('auto', 'stereo' ou 'mono').
+
+    Returns:
+        Modo resolvido ('stereo' ou 'mono').
+    """
     if requested_mode in ("stereo", "mono"):
         return requested_mode
     if len(u16) >= 2 and len(u16) % 2 == 0 and np.array_equal(u16[0::2], u16[1::2]):
@@ -24,6 +33,15 @@ def detect_mode(u16: NDArray[np.uint16], requested_mode: str) -> str:
 def extract_channels(
     u16: NDArray[np.uint16], mode: str
 ) -> tuple[NDArray[np.float64], NDArray[np.float64] | None]:
+    """Extrai o canal esquerdo e, em modo estereo, o canal direito em escala int16.
+
+    Args:
+        u16: Vetor numpy uint16 das amostras lidas do arquivo.
+        mode: Formato do buffer ('stereo' ou 'mono').
+
+    Returns:
+        Tupla (canal_L, canal_R), sendo canal_R None quando mode for 'mono'.
+    """
     samples_i16 = u16.view("<i2").astype(np.float64)
     if mode == "stereo":
         n_pairs = len(samples_i16) // 2
@@ -37,6 +55,15 @@ def extract_channels(
 def compute_dbfs_spectrum(
     signal: NDArray[np.float64], fs: float
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Calcula o espectro em dBFS relativo ao fundo de escala senoidal de 16 bits.
+
+    Args:
+        signal: Vetor de amostras reais de um canal.
+        fs: Taxa de amostragem em Hz.
+
+    Returns:
+        Tupla (freqs, mag_dbfs) com frequencias em Hz e magnitude em dBFS.
+    """
     n_raw = len(signal)
     if n_raw == 0:
         raise ValueError("Sinal vazio para cálculo de espectro.")
@@ -56,6 +83,14 @@ def compute_dbfs_spectrum(
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Interpreta os argumentos CLI do visualizador de dumps binarios da RAM.
+
+    Args:
+        argv: Lista opcional de argumentos CLI; None utiliza sys.argv.
+
+    Returns:
+        Namespace com arquivo .bin, fs, fc, modo, tamanho esperado e caminho de saida.
+    """
     parser = argparse.ArgumentParser(
         description="Plota forma de onda e espectro em dBFS de um dump RAW da RAM."
     )
@@ -104,6 +139,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Le o arquivo dump .bin, imprime estatisticas RMS e gera grafico temporal e em dBFS.
+
+    Args:
+        argv: Lista opcional de argumentos CLI; None utiliza sys.argv.
+
+    Returns:
+        Codigo de saida do processo (0 em sucesso).
+    """
     args = parse_args(argv)
     bin_path: Path = args.bin_file
 
